@@ -2,29 +2,106 @@ using System;
 using System.Collections.Generic;
 using System.Text;
 
-// ================================================================================
-// WORD2VEC - Skip-gram com Negative Sampling
-// ================================================================================
-// Word2Vec é um algoritmo que aprende representações de palavras em espaço vetorial
-// a partir de um corpus de texto, usando a ideia:
-// "Palavras que aparecem em contextos similares têm significados similares"
+// ════════════════════════════════════════════════════════════════════════════════
+// WORD2VEC - SKIP-GRAM COM NEGATIVE SAMPLING (SGNS)
+// ════════════════════════════════════════════════════════════════════════════════
 //
-// MODELO: Skip-gram
-// - Dado: palavra central
-// - Prever: palavras ao redor (contexto)
-// - Otimizador: Negative Sampling (SGNS)
+// 📚 O QUE É WORD2VEC?
+// ────────────────────────────────────────────────────────────────────────────────
+// Word2Vec é um algoritmo de MACHINE LEARNING que aprende representações vetoriais
+// de palavras (embeddings) a partir de texto, baseado no princípio:
 //
-// SKIP-GRAM BÁSICO:
-// input: palavra central → hidden layer (embedding) → output: predição de contexto
+//    💡 "Palavras que aparecem em contextos similares têm significados similares"
 //
-// Sem negative sampling: teríamos que fazer softmax sobre TODO o vocabulário
-// Com negative sampling: apenas comparamos com a palavra positiva + k negativos
-// Isso torna o treinamento muito mais eficiente!
+// EXEMPLO PRÁTICO:
+//    Texto: "O gato comeu peixe" e "O cachorro comeu ração"
+//    
+//    Word2Vec aprende que:
+//    - "gato" e "cachorro" são similares (ambos são sujeitos que comem)
+//    - "comeu" aparece no mesmo contexto para ambos
+//    - "peixe" e "ração" são alimentos (palavras de contexto similar)
 //
-// APRENDIZAGEM:
-// - W_in: embedding da palavra central (o que queremos aprender)
-// - W_out: embedding da palavra de contexto (auxilia no treinamento)
-// - Atualizamos ambas usando gradiente descendente
+//    RESULTADO (vetores aprendidos):
+//    "gato"     → [0.8, 0.3, -0.5, 0.2, ...]  (100 números)
+//    "cachorro" → [0.7, 0.4, -0.4, 0.3, ...]  ← vetores PRÓXIMOS!
+//    "avião"    → [-0.2, 0.9, 0.7, -0.6, ...] ← vetor DISTANTE!
+//
+// ════════════════════════════════════════════════════════════════════════════════
+// 🎯 ARQUITETURA: SKIP-GRAM
+// ════════════════════════════════════════════════════════════════════════════════
+//
+// SKIP-GRAM = Dado uma palavra CENTRAL, prever palavras ao REDOR (contexto)
+//
+// EXEMPLO VISUAL:
+//    Texto: "banco vetorial usado para busca"
+//            ──────┬──────
+//                  ▼
+//           "vetorial" (palavra central)
+//                  │
+//         ┌────────┼────────┐
+//         ▼        ▼        ▼
+//      "banco"  "usado"  "para"
+//    (ctx -1)   (ctx +1) (ctx +2)
+//
+// MODELO (simplificado):
+//    INPUT: palavra central → EMBEDDING (W_in) → PREDIÇÃO de contexto
+//
+// ════════════════════════════════════════════════════════════════════════════════
+// ⚡ NEGATIVE SAMPLING - POR QUE USAR?
+// ════════════════════════════════════════════════════════════════════════════════
+//
+// ❌ SEM NEGATIVE SAMPLING (Softmax ingênuo):
+//    Para cada par (palavra_central, palavra_contexto):
+//      → Calcular softmax sobre TODO o vocabulário (10.000+ palavras)
+//      → Complexidade: O(vocabulário) = MUITO LENTO! 🐌
+//
+// ✅ COM NEGATIVE SAMPLING:
+//    Para cada par (palavra_central, palavra_contexto):
+//      → 1 amostra POSITIVA:  (vetorial, banco)  label=1 (aumenta similaridade)
+//      → k amostras NEGATIVAS: (vetorial, avião), (vetorial, azul), ...  label=0
+//      → Complexidade: O(k) onde k=15 = RÁPIDO! 🚀
+//
+// ANALOGIA: Treinar um classificador binário:
+//    - "Dado 'vetorial', a palavra 'banco' é contexto válido?" → SIM (label=1)
+//    - "Dado 'vetorial', a palavra 'avião' é contexto válido?" → NÃO (label=0)
+//    - "Dado 'vetorial', a palavra 'azul' é contexto válido?" → NÃO (label=0)
+//
+// ════════════════════════════════════════════════════════════════════════════════
+// 🧠 APRENDIZAGEM (GRADIENT DESCENT)
+// ════════════════════════════════════════════════════════════════════════════════
+//
+// MATRIZES DE EMBEDDINGS:
+//    W_in:  Embeddings das palavras CENTRAIS   [vocabSize × embeddingDim]
+//           └─> Este é o embedding FINAL que queremos! 🎯
+//
+//    W_out: Embeddings das palavras de CONTEXTO [vocabSize × embeddingDim]
+//           └─> Usado apenas durante treinamento (auxiliar)
+//
+// OTIMIZAÇÃO:
+//    Para cada par (palavra_central, palavra_contexto, label):
+//      1. Forward:  pred = sigmoid(dot(W_in[centro], W_out[contexto]))
+//      2. Loss:     loss = -[label×log(pred) + (1-label)×log(1-pred)]
+//      3. Gradient: grad = pred - label
+//      4. Update:   W_in  -= lr × grad × W_out
+//                   W_out -= lr × grad × W_in
+//
+// ════════════════════════════════════════════════════════════════════════════════
+// 📊 RESULTADO FINAL
+// ════════════════════════════════════════════════════════════════════════════════
+//
+// Após treinamento, cada palavra tem um vetor (embedding) de 100 números:
+//
+//    GetWordVector("banco")    → [0.12, -0.34, 0.56, ..., 0.78]
+//    GetWordVector("database") → [0.15, -0.31, 0.59, ..., 0.81] ← SIMILARES!
+//    GetWordVector("pão")      → [-0.67, 0.23, -0.12, ..., 0.45] ← DIFERENTE!
+//
+// Esses vetores são usados para:
+//    ✅ Busca semântica (encontrar textos similares por significado)
+//    ✅ Recomendação (sugerir documentos relacionados)
+//    ✅ Classificação (agrupar textos por tópico)
+//    ✅ RAG (Retrieval Augmented Generation)
+//
+// ════════════════════════════════════════════════════════════════════════════════
 
 class Word2VecModel
 {

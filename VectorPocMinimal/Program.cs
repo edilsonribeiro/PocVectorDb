@@ -2,46 +2,196 @@
 using System.Text;
 using System.Text.Json;
 
-// ============================================================================
-// BANCO DE DADOS VETORIAL COM WORD2VEC
-// ============================================================================
-// Agora usamos Word2Vec em vez de TF-IDF para gerar embeddings!
-// 
-// ANTES (TF-IDF):
-// - Pesa palavras por frequência inversa
-// - Não aprende relações semânticas
-// - Vetores são determinísticos (sempre iguais)
-// 
-// AGORA (Word2Vec Skip-gram com Negative Sampling):
-// - Aprende representações semânticas de palavras
-// - Palavras similares têm vetores próximos
-// - Treinamento baseado em contexto
-// - Muito mais poderoso para compreensão!
-// ============================================================================
+// ════════════════════════════════════════════════════════════════════════════════
+// 🎓 BANCO DE DADOS VETORIAL COM WORD2VEC + RAG
+// ════════════════════════════════════════════════════════════════════════════════
+//
+// 📚 O QUE ESTE PROGRAMA FAZ?
+// ────────────────────────────────────────────────────────────────────────────────
+// Este é um BANCO VETORIAL EDUCACIONAL completo que implementa:
+//
+//    1. WORD2VEC      → Aprendizado de embeddings semânticos (Machine Learning)
+//    2. VECTOR DB     → Armazenamento e busca por similaridade
+//    3. RAG           → Retrieval Augmented Generation (busca + contexto)
+//    4. CHUNKING      → Divisão inteligente de documentos
+//    5. PERSISTÊNCIA  → Salvar/carregar banco em JSON
+//
+// ────────────────────────────────────────────────────────────────────────────────
+// 🔄 FLUXO COMPLETO:
+// ────────────────────────────────────────────────────────────────────────────────
+//
+//    1. DOCUMENTOS (texto simples)
+//            ↓
+//    2. WORD2VEC TRAINING (aprender palavras)
+//            └─> BuildVocabulary()  → Conta frequências, cria word↔id mapping
+//            └─> Train()            → Otimiza embeddings (5 epochs)
+//            ↓
+//    3. CHUNKING (divisão em pedaços)
+//            └─> ChunkText()        → Divide em ~220 chars com overlap de 60
+//            ↓
+//    4. EMBEDDING (texto → vetor)
+//            └─> EmbedText()        → Converte chunk em vetor de 100 números
+//            ↓
+//    5. STORAGE (armazenar)
+//            └─> AddDocument()      → Salva: ID + Texto + Vetor + Metadados
+//            ↓
+//    6. SEARCH (busca semântica)
+//            └─> Search()           → Calcula cosine(query, chunks)
+//            ↓
+//    7. RAG (montar contexto para LLM)
+//            └─> BuildContext()     → Monta contexto + citações
+//
+// ────────────────────────────────────────────────────────────────────────────────
+// 🆚 COMPARAÇÃO: WORD2VEC vs TF-IDF
+// ────────────────────────────────────────────────────────────────────────────────
+//
+// ❌ ANTES (TF-IDF):
+//    - Pesa palavras por frequência inversa (estatística simples)
+//    - NÃO aprende relações semânticas ("banco" ≠ "database")
+//    - Vetores são determinísticos (sempre iguais para mesma palavra)
+//    - Não entende sinônimos ou contexto
+//
+// ✅ AGORA (Word2Vec):
+//    - Aprende representações semânticas via Machine Learning
+//    - Palavras similares têm vetores PRÓXIMOS ("banco" ≈ "database")
+//    - Treinamento baseado em CONTEXTO (palavras ao redor)
+//    - Muito mais poderoso para busca semântica!
+//
+// ────────────────────────────────────────────────────────────────────────────────
+// 📊 EXEMPLO VISUAL:
+// ────────────────────────────────────────────────────────────────────────────────
+//
+// PERGUNTA: "Como funciona busca vetorial?"
+//
+//    1. Vetorizar pergunta:
+//       "Como funciona busca vetorial?" → [0.23, -0.56, 0.78, ..., 0.12]
+//
+//    2. Calcular similaridade com todos os chunks:
+//       Chunk A (sobre RAG):        cosine = 0.89 ⭐⭐⭐ ALTA!
+//       Chunk B (sobre PostgreSQL): cosine = 0.54 ⭐⭐
+//       Chunk C (sobre pão):        cosine = 0.12 ⭐   BAIXA!
+//
+//    3. Retornar top 6 chunks mais similares
+//
+//    4. Montar contexto para LLM:
+//       "[Fonte: docA | chunk 2] RAG transforma documentos em embeddings..."
+//       "[Fonte: docA | chunk 0] Qdrant é usado para busca por similaridade..."
+//
+//    5. [Em produção] Enviar para LLM:
+//       Prompt: "Pergunta: Como funciona busca vetorial?
+//                Contexto: [chunks recuperados]
+//                Responda com base no contexto."
+//
+// ════════════════════════════════════════════════════════════════════════════════
 
-// Dimensão dos embeddings Word2Vec
-// 100 é um bom valor equilibrado entre expressividade e performance
+// ════════════════════════════════════════════════════════════════════════════════
+// ⚙️ CONFIGURAÇÕES DO SISTEMA
+// ════════════════════════════════════════════════════════════════════════════════
+
+// ────────────────────────────────────────────────────────────────────────────────
+// WORD2VEC_DIM: Dimensão dos embeddings (tamanho do vetor)
+// ────────────────────────────────────────────────────────────────────────────────
+// VALOR: 100 números por palavra
+//
+// POR QUÊ 100?
+//    - Menor (50):  Mais rápido, mas perde expressividade
+//    - Ideal (100): Balanço entre performance e qualidade
+//    - Maior (300): Mais expressivo, mas mais lento e usa mais memória
+//
+// COMPARAÇÃO:
+//    - Word2Vec original (Google): 300 dim
+//    - FastText: 100-300 dim
+//    - BERT: 768 dim
+//    - GPT embeddings: 1536 dim
 const int WORD2VEC_DIM = 100;
 
-// Nome do arquivo donde armazenaremos o modelo Word2Vec treinado
+// ────────────────────────────────────────────────────────────────────────────────
+// WORD2VEC_FILE: Nome do arquivo do modelo Word2Vec
+// ────────────────────────────────────────────────────────────────────────────────
+// NOTA: Atualmente não salvamos o modelo Word2Vec (apenas os chunks finais)
+//       Em produção, você salvaria o modelo treinado para reutilizar
 const string WORD2VEC_FILE = "word2vec_model.json";
 
-// Nome do arquivo de chunks (com embeddings Word2Vec)
+// ────────────────────────────────────────────────────────────────────────────────
+// FILE: Nome do arquivo do banco de dados vetorial
+// ────────────────────────────────────────────────────────────────────────────────
+// CONTEÚDO: Array JSON de chunks com:
+//    - Id:       "docA:0", "docA:1", ...
+//    - Text:     Texto original do chunk
+//    - Vector:   Array de 100 floats (embedding)
+//    - Metadata: { docId, title, category, chunkIndex }
 const string FILE = "store_chunks.json";
 
-// ============================================================================
-// PARÂMETROS DO SISTEMA RAG
-// ============================================================================
+// ════════════════════════════════════════════════════════════════════════════════
+// 🎯 PARÂMETROS DO SISTEMA RAG
+// ════════════════════════════════════════════════════════════════════════════════
+
+// ────────────────────────────────────────────────────────────────────────────────
+// TOP_CHUNKS: Quantos chunks retornar na busca
+// ────────────────────────────────────────────────────────────────────────────────
+// VALOR: 6 chunks
+//
+// POR QUÊ 6?
+//    - Poucos (2-3):  Pode perder informação importante
+//    - Ideal (5-10):  Balanço entre contexto e foco
+//    - Muitos (20+):  Muito contexto = ruído + custo alto de tokens
+//
+// NOTA: Em produção, pode ser dinâmico baseado em score threshold
 const int TOP_CHUNKS = 6;
+
+// ────────────────────────────────────────────────────────────────────────────────
+// MAX_CONTEXT_CHARS: Limite de caracteres do contexto enviado ao LLM
+// ────────────────────────────────────────────────────────────────────────────────
+// VALOR: 900 caracteres (~225 tokens)
+//
+// POR QUÊ LIMITAR?
+//    1. CUSTO:     LLMs cobram por token (menos contexto = menos $)
+//    2. QUALIDADE: Contexto muito grande pode confundir o modelo
+//    3. FOCO:      Força seleção apenas da informação mais relevante
+//
+// CONVERSÃO APROXIMADA:
+//    - 900 chars  ≈ 225 tokens (português)
+//    - 4000 chars ≈ 1000 tokens
+//
+// LIMITES TÍPICOS DE LLMs:
+//    - GPT-3.5-turbo:  16,385 tokens total (prompt + resposta)
+//    - GPT-4:          128,000 tokens
+//    - Claude 3:       200,000 tokens
 const int MAX_CONTEXT_CHARS = 900;
 
-// Instanciar o modelo Word2Vec
-// Parametros:
-// - embeddingDim: 100 (tamanho dos vetores)
-// - minCount: 2 (ignora palavras que aparecem < 2 vezes)
-// - windowSize: 5 (contexto de até 5 palavras em cada lado)
-// - negativeSamples: 15 (usa 15 palavras aleatórias como contraste)
-// - learningRate: 0.025 (taxa de aprendizagem inicial)
+// ════════════════════════════════════════════════════════════════════════════════
+// 🤖 INSTANCIAÇÃO DO MODELO WORD2VEC
+// ════════════════════════════════════════════════════════════════════════════════
+//
+// PARÂMETROS EXPLICADOS:
+// ────────────────────────────────────────────────────────────────────────────────
+//
+// 1. embeddingDim: 100
+//    └─> Tamanho do vetor (100 números por palavra)
+//        Cada palavra será representada por 100 floats
+//
+// 2. minCount: 2
+//    └─> Ignora palavras raras (frequência < 2)
+//        EXEMPLO: Se "typo" aparece 1 vez, é descartada
+//        MOTIVO: Palavras raras são geralmente ruído ou erros
+//
+// 3. windowSize: 5
+//    └─> Contexto de ±5 palavras
+//        EXEMPLO: "banco [de] dados vetorial" → contexto de "de" inclui 5 antes e 5 depois
+//        MAIOR = aprende relações mais distantes, mas pode perder foco
+//        MENOR = apenas palavras muito próximas (mais preciso, menos geral)
+//
+// 4. negativeSamples: 15
+//    └─> Usa 15 palavras aleatórias como contraste
+//        Para cada par positivo (centro, contexto), sorteia 15 negativos
+//        PAPER ORIGINAL: Recomenda 5-20 para datasets pequenos, 2-5 para grandes
+//
+// 5. learningRate: 0.025
+//    └─> Taxa de aprendizado inicial (diminui durante treinamento)
+//        VALOR ALTO (0.1):   Converge rápido, mas pode oscilar
+//        VALOR IDEAL (0.025): Balanço entre velocidade e estabilidade
+//        VALOR BAIXO (0.001): Lento, mas muito estável
+//
 var word2vec = new Word2VecModel(
     embeddingDim: WORD2VEC_DIM,
     minCount: 2,
@@ -50,21 +200,78 @@ var word2vec = new Word2VecModel(
     learningRate: 0.025f
 );
 
-// Instanciar o VectorStore (será usado com Word2Vec em vez de TF-IDF)
+// ════════════════════════════════════════════════════════════════════════════════
+// 💾 INSTANCIAÇÃO DO VECTOR STORE (BANCO VETORIAL)
+// ════════════════════════════════════════════════════════════════════════════════
+//
+// VectorStore é responsável por:
+//    1. Armazenar chunks (texto + vetor + metadados)
+//    2. Fazer chunking de documentos (divisão em pedaços)
+//    3. Vetorizar textos usando Word2Vec
+//    4. Buscar por similaridade (cosine)
+//    5. Persistir em JSON
+//
 var store = new VectorStore(WORD2VEC_DIM, word2vec);
 
-// Verifica se já temos um banco salvo
+// ════════════════════════════════════════════════════════════════════════════════
+// 🔄 CARREGAR OU CRIAR BANCO DE DADOS
+// ════════════════════════════════════════════════════════════════════════════════
+//
+// LÓGICA:
+//    1. Se store_chunks.json existe → CARREGA (rápido! ⚡)
+//    2. Se NÃO existe → CRIA novo banco (lento, só primeira vez)
+//
+// PRIMEIRA EXECUÇÃO:
+//    - Treina Word2Vec (~10 segundos)
+//    - Cria chunks e vetoriza (~2 segundos)
+//    - Salva em JSON (~0.5 segundos)
+//
+// EXECUÇÕES SEGUINTES:
+//    - Carrega JSON (~0.1 segundos) 🚀
+//
 if (File.Exists(FILE))
 {
-    // Se existe, carrega do arquivo (mais rápido!)
+    // ════════════════════════════════════════════════════════════════════════════
+    // ✅ BANCO JÁ EXISTE - CARREGAMENTO RÁPIDO
+    // ════════════════════════════════════════════════════════════════════════════
+    //
+    // AÇÃO: Carrega chunks do arquivo JSON
+    // TEMPO: ~0.1 segundos (muito rápido! ⚡)
+    //
+    // O QUE É CARREGADO:
+    //    - Todos os chunks (ID + Texto + Vetor + Metadados)
+    //    - Vetores já calculados (não precisa treinar Word2Vec novamente!)
+    //
     store.Load(FILE);
     Console.WriteLine($"Carregado: {FILE} (chunks={store.Count})");
 }
 else
 {
-    // Se não existe, cria um novo banco com 3 documentos de exemplo
+    // ════════════════════════════════════════════════════════════════════════════
+    // 🆕 BANCO NÃO EXISTE - CRIAR DO ZERO
+    // ════════════════════════════════════════════════════════════════════════════
+    //
+    // AÇÃO: Criar novo banco com 3 documentos de exemplo
+    // TEMPO: ~15 segundos (só acontece na primeira vez!)
+    //
+    // ETAPAS:
+    //    1. Definir documentos de exemplo
+    //    2. Treinar Word2Vec com todos os textos
+    //    3. Adicionar documentos ao banco (chunking + embedding)
+    //    4. Salvar em JSON
+    //
     
-    // DOCUMENTO 1: Sobre Qdrant e RAG
+    // ────────────────────────────────────────────────────────────────────────────
+    // 📄 DOCUMENTO 1: Sobre Qdrant e RAG (Categoria: AI)
+    // ────────────────────────────────────────────────────────────────────────────
+    //
+    // TÓPICOS: Banco vetorial, RAG, embeddings, chunking, metadados
+    //
+    // POR QUE ESTE DOC?
+    //    - Demonstra busca semântica sobre conceitos de IA
+    //    - Vocabulário técnico: "embeddings", "vetores", "similaridade"
+    //    - Permite testar filtro por categoria (category=ai)
+    //
     var docA = """
     Qdrant é um banco vetorial usado para busca por similaridade. Em sistemas de RAG,
     você transforma documentos em embeddings e salva no banco. Depois, ao receber uma pergunta,
@@ -73,7 +280,17 @@ else
     grandes demais trazem ruído e chunks pequenos demais perdem contexto.
     """;
 
-    // DOCUMENTO 2: Sobre PostgreSQL e pgvector
+    // ────────────────────────────────────────────────────────────────────────────
+    // 📄 DOCUMENTO 2: Sobre PostgreSQL e pgvector (Categoria: DB)
+    // ────────────────────────────────────────────────────────────────────────────
+    //
+    // TÓPICOS: Banco relacional, pgvector, busca vetorial, arquitetura
+    //
+    // POR QUE ESTE DOC?
+    //    - Contraste com docA (ambos sobre bancos, mas contextos diferentes)
+    //    - Demonstra que Word2Vec aprende que "PostgreSQL" e "Qdrant" são similares
+    //    - Permite testar filtro por categoria (category=db)
+    //
     var docB = """
     PostgreSQL é um banco relacional muito popular. Ele suporta índices, transações e extensões.
     Para busca vetorial dentro do Postgres, existe a extensão pgvector, que permite salvar vetores e
@@ -81,28 +298,205 @@ else
     vetores no mesmo lugar, mas a performance e as opções de indexação variam de acordo com o caso.
     """;
 
-    // DOCUMENTO 3: Receita de Pão de Queijo
+    // ────────────────────────────────────────────────────────────────────────────
+    // 📄 DOCUMENTO 3: Receita de Pão de Queijo (Categoria: Culinária)
+    // ────────────────────────────────────────────────────────────────────────────
+    //
+    // TÓPICOS: Receita, culinária, ingredientes, preparo
+    //
+    // POR QUE ESTE DOC?
+    //    - Vocabulário COMPLETAMENTE diferente dos outros (teste de filtro!)
+    //    - Demonstra que busca semântica NÃO retorna este doc para perguntas de tech
+    //    - Prova que o sistema funciona com domínios diversos
+    //    - Permite testar filtro por categoria (category=culinaria)
+    //
     var docC = """
     Pão de queijo é uma receita tradicional brasileira, feita com polvilho, ovos, queijo e leite.
     A textura depende do tipo de queijo e do ponto da massa. Para congelar, modele as bolinhas e leve ao freezer.
     Depois, asse direto do congelador. O segredo é não exagerar no líquido para a massa não ficar mole.
     """;
 
-    // ═════════════════════════════════════════════════════════════════════════════════
-    // TREINAMENTO DO WORD2VEC
-    // ═════════════════════════════════════════════════════════════════════════════════
-    // Antes de adicionar documentos ao banco, PRECISAMOS treinar o Word2Vec!
-    // O Word2Vec aprende embeddings das palavras analisando o contexto em que elas aparecem
+    // ════════════════════════════════════════════════════════════════════════════
+    // 🤖 TREINAMENTO DO WORD2VEC
+    // ════════════════════════════════════════════════════════════════════════════
+    //
+    // ⚠️ IMPORTANTE: Antes de adicionar documentos ao banco, PRECISAMOS treinar o Word2Vec!
+    //
+    // POR QUÊ?
+    //    - Word2Vec precisa "conhecer" todas as palavras do corpus
+    //    - Aprende embeddings analisando contexto (palavras ao redor)
+    //    - Só depois de treinado, pode converter textos em vetores
     //
     // PROCESSO:
-    // 1. BuildVocabulary: Escaneia todos os textos, conta frequências, cria mapping palavra↔id
-    // 2. Train: Otimiza os embeddings usando Skip-gram com Negative Sampling
+    //    1. BuildVocabulary() → Escaneia textos, conta frequências, cria word↔id
+    //    2. Train()           → Otimiza embeddings (Skip-gram + Negative Sampling)
     //
-    // RESULTADO: Palavras com significado similar terão embeddings próximos!
+    // RESULTADO:
+    //    Palavras similares terão vetores próximos!
+    //    EXEMPLO: "banco" e "database" ficam próximos no espaço vetorial
+    //
     Console.WriteLine("\n[Word2Vec] Preparando dados para treinamento...");
     var trainingTexts = new List<string> { docA, docB, docC };
     
-    // ETAPA 1: Construir vocabulário
+    // ────────────────────────────────────────────────────────────────────────────
+    // ETAPA 1: Construir Vocabulário (BuildVocabulary)
+    // ────────────────────────────────────────────────────────────────────────────
+    //
+    // O QUE FAZ:
+    //    1. Tokeniza todos os documentos
+    //       "Qdrant é um banco" → ["qdrant", "é", "um", "banco"]
+    //
+    //    2. Conta frequência de cada palavra
+    //       {"qdrant": 2, "banco": 5, "é": 10, ...}
+    //
+    //    3. Filtra palavras raras (freq < minCount=2)
+    //       Remove typos e palavras que aparecem 1 única vez
+    //
+    //    4. Cria mapeamento bidirecional
+    //       word2id: {"qdrant": 0, "banco": 1, ...}
+    //       id2word: {0: "qdrant", 1: "banco", ...}
+    //
+    //    5. Inicializa matrizes W_in e W_out
+    //       W_in:  [vocabSize × embeddingDim] com valores aleatórios pequenos
+    //       W_out: [vocabSize × embeddingDim] com zeros
+    //
+    // TEMPO: ~0.5 segundos
+    //
+    Console.WriteLine("[Word2Vec] BuildVocabulary: Contando frequências...");
+    word2vec.BuildVocabulary(trainingTexts);
+    Console.WriteLine($"[Word2Vec] Vocabulário criado com {word2vec.GetVocabularySize()} palavras únicas");
+
+    // ────────────────────────────────────────────────────────────────────────────
+    // ETAPA 2: Treinar Embeddings (Train)
+    // ────────────────────────────────────────────────────────────────────────────
+    //
+    // O QUE FAZ:
+    //    1. Gera pares Skip-gram (palavra_central, contexto)
+    //       "banco vetorial usado" → (vetorial, banco), (vetorial, usado)
+    //
+    //    2. Para cada par positivo (w, c):
+    //       a) Calcula pred = sigmoid(dot(W_in[w], W_out[c]))
+    //       b) Atualiza W_in[w] e W_out[c] para AUMENTAR similaridade
+    //
+    //    3. Para cada k=15 pares negativos (w, neg):
+    //       a) Sorteia palavra aleatória (ex: "pão")
+    //       b) Atualiza W_in[w] e W_out[neg] para DIMINUIR similaridade
+    //
+    //    4. Repete por 5 epochs (passa pelos dados 5 vezes)
+    //       Learning rate diminui gradualmente (annealing): 0.025 → 0.005
+    //
+    // MATEMÁTICA:
+    //    Loss:      -[label × log(pred) + (1-label) × log(1-pred)]
+    //    Gradient:  grad = pred - label
+    //    Update:    W_in  -= lr × grad × W_out
+    //               W_out -= lr × grad × W_in
+    //
+    // TEMPO: ~10 segundos
+    //
+    Console.WriteLine("[Word2Vec] Train: Iniciando treinamento (5 épocas)...");
+    word2vec.Train(trainingTexts, epochs: 5);
+    Console.WriteLine("[Word2Vec] Treinamento concluído!");
+
+    // ════════════════════════════════════════════════════════════════════════════
+    // 💾 ADICIONAR DOCUMENTOS AO BANCO VETORIAL
+    // ════════════════════════════════════════════════════════════════════════════
+    //
+    // AGORA que o Word2Vec está treinado, podemos adicionar documentos!
+    //
+    // PARA CADA DOCUMENTO, O BANCO VAI:
+    //    1. CHUNKING:   Dividir em pedaços de ~220 chars (overlap=60)
+    //    2. EMBEDDING:  Converter cada chunk em vetor de 100 floats
+    //    3. STORAGE:    Armazenar: ID + Texto + Vetor + Metadados
+    //
+    // ────────────────────────────────────────────────────────────────────────────
+    // Adicionar DOCUMENTO A (Qdrant/RAG)
+    // ────────────────────────────────────────────────────────────────────────────
+    //
+    // PARÂMETROS:
+    //    docId:    "docA"                          → Identificador único
+    //    title:    "Guia rápido de Qdrant e RAG"  → Título descritivo
+    //    content:  docA                            → Texto completo
+    //    metadata: { category: "ai", lang: "pt" }  → Metadados para filtro
+    //
+    // O QUE ACONTECE:
+    //    1. ChunkText() divide docA em 2-3 chunks
+    //    2. Para cada chunk:
+    //       a) ID:       "docA:0", "docA:1", ...
+    //       b) Vector:   word2vec.EmbedText(chunk) → [0.12, -0.34, ..., 0.78]
+    //       c) Metadata: { docId, title, category, chunkIndex }
+    //    3. Armazena em memória (lista _chunks)
+    //
+    store.AddDocument("docA", "Guia rápido de Qdrant e RAG", docA,
+        new() { ["category"] = "ai", ["lang"] = "pt" });
+
+    // ────────────────────────────────────────────────────────────────────────────
+    // Adicionar DOCUMENTO B (PostgreSQL/pgvector)
+    // ────────────────────────────────────────────────────────────────────────────
+    //
+    // METADADOS DIFERENTES: category="db" (permite filtrar buscas)
+    //
+    store.AddDocument("docB", "Introdução a PostgreSQL e pgvector", docB,
+        new() { ["category"] = "db", ["lang"] = "pt" });
+
+    // ────────────────────────────────────────────────────────────────────────────
+    // Adicionar DOCUMENTO C (Pão de Queijo)
+    // ────────────────────────────────────────────────────────────────────────────
+    //
+    // METADADOS DIFERENTES: category="culinaria"
+    //
+    // PROPÓSITO:
+    //    Demonstrar que busca semântica NÃO retorna este doc para perguntas tech!
+    //    Exemplo: "Como funciona RAG?" → score baixo para chunks de culinária
+    //
+    store.AddDocument("docC", "Receita: Pão de queijo", docC,
+        new() { ["category"] = "culinaria", ["lang"] = "pt" });
+
+    // ════════════════════════════════════════════════════════════════════════════
+    // 💾 SALVAR BANCO EM JSON
+    // ════════════════════════════════════════════════════════════════════════════
+    //
+    // AÇÃO: Serializa todos os chunks em store_chunks.json
+    //
+    // FORMATO JSON:
+    //    [
+    //      {
+    //        "Id": "docA:0",
+    //        "Text": "Qdrant é um banco vetorial...",
+    //        "Vector": [0.12, -0.34, 0.56, ...],  // 100 floats
+    //        "Metadata": { "docId": "docA", "category": "ai", ... }
+    //      },
+    //      ...
+    //    ]
+    //
+    // POR QUÊ SALVAR?
+    //    - Não precisa treinar Word2Vec novamente nas próximas execuções
+    //    - Carregamento rápido (~0.1s vs ~15s)
+    //    - Banco persistente entre execuções
+    //
+    // TEMPO: ~0.5 segundos
+    //
+    store.Save(FILE);
+    Console.WriteLine($"Criado e salvo: {FILE} (chunks={store.Count})");
+}
+
+// ════════════════════════════════════════════════════════════════════════════════
+// 🎯 DEMONSTRAÇÃO RAG - PERGUNTAS E RESPOSTAS
+// ════════════════════════════════════════════════════════════════════════════════
+//
+// Agora que o banco está pronto (carregado ou criado), vamos fazer perguntas!
+//
+// FLUXO RAG COMPLETO:
+//    1. PERGUNTA do usuário
+//    2. RETRIEVE: Busca chunks similares por vetor
+//    3. FILTER:   Aplica filtros de metadados (opcional)
+//    4. RANK:     Ordena por score de similaridade
+//    5. CONTEXT:  Monta contexto formatado para LLM
+//    6. [GENERATE]: LLM gera resposta (simulado aqui)
+//
+
+// ────────────────────────────────────────────────────────────────────────────────
+// PERGUNTA 1: Sobre RAG e chunking (filtro: category=ai)
+// ────────────────────────────────────────────────────────────────────────────────
     // - Tokeniza todos os documentos
     // - Conta frequência de cada palavra
     // - Filtra palavras raras (< minCount)
@@ -132,15 +526,10 @@ else
         new() { ["category"] = "ai", ["lang"] = "pt" });
 
     // Adiciona docB ao banco
-    // Agora o TF-IDF é recalculado com 2 documentos!
-    // Palavras que aparecem em ambos recebem peso menor
-    // Palavras exclusivas de docB recebem peso maior
     store.AddDocument("docB", "Introdução a PostgreSQL e pgvector", docB,
         new() { ["category"] = "db", ["lang"] = "pt" });
 
     // Adiciona docC ao banco
-    // TF-IDF recalculado novamente com 3 documentos
-    // Todos os vetores anteriores são re-calculados para manter consistência!
     store.AddDocument("docC", "Receita: Pão de queijo", docC,
         new() { ["category"] = "culinaria", ["lang"] = "pt" });
 
@@ -149,78 +538,243 @@ else
     Console.WriteLine($"Criado e salvo: {FILE} (chunks={store.Count})");
 }
 
-// -------------------- MINI-RAG --------------------
+// ════════════════════════════════════════════════════════════════════════════════
+// 🎯 DEMONSTRAÇÃO RAG - PERGUNTAS E RESPOSTAS
+// ════════════════════════════════════════════════════════════════════════════════
 
+// ────────────────────────────────────────────────────────────────────────────────
+// PERGUNTA 1: Sobre RAG e chunking (filtro: category=ai)
+// ────────────────────────────────────────────────────────────────────────────────
+//
+// OBJETIVO: Testar busca semântica em documentos de IA
+//
+// EXPECTATIVA:
+//    - Retorna chunks de docA (sobre Qdrant e RAG)
+//    - NÃO retorna docB (PostgreSQL) nem docC (pão de queijo)
+//    - Score alto para chunks que mencionam "RAG" e "chunking"
+//
 AskWithRag(
     question: "Explique rapidamente o que é RAG e por que chunking importa.",
     filter: new() { ["category"] = "ai" }
 );
 
+// ────────────────────────────────────────────────────────────────────────────────
+// PERGUNTA 2: Sobre PostgreSQL e vetores (filtro: category=db)
+// ────────────────────────────────────────────────────────────────────────────────
+//
+// OBJETIVO: Testar filtro por categoria + busca semântica
+//
+// EXPECTATIVA:
+//    - Retorna chunks de docB (PostgreSQL e pgvector)
+//    - NÃO retorna docA nem docC (filtro category=db)
+//    - Score alto para chunks com "PostgreSQL", "pgvector", "vetores"
+//
 AskWithRag(
     question: "Como guardar vetores no PostgreSQL?",
     filter: new() { ["category"] = "db" }
 );
 
+// ────────────────────────────────────────────────────────────────────────────────
+// PERGUNTA 3: Sobre culinária (filtro: category=culinaria)
+// ────────────────────────────────────────────────────────────────────────────────
+//
+// OBJETIVO: Demonstrar que sistema funciona com domínios diversos
+//
+// EXPECTATIVA:
+//    - Retorna chunks de docC (pão de queijo)
+//    - NÃO retorna docA nem docB (filtro category=culinaria)
+//    - Score alto para chunks com "congelar", "freezer"
+//
 AskWithRag(
     question: "Qual é o segredo para congelar pão de queijo sem dar errado?",
     filter: new() { ["category"] = "culinaria" }
 );
 
-// Exemplo sem filtro (mistura todos)
+// ────────────────────────────────────────────────────────────────────────────────
+// PERGUNTA 4: Busca geral sem filtro
+// ────────────────────────────────────────────────────────────────────────────────
+//
+// OBJETIVO: Testar busca semântica SEM filtro de categoria
+//
+// EXPECTATIVA:
+//    - Retorna chunks de TODOS os documentos
+//    - Ordenados por similaridade (cosine score)
+//    - Provavelmente mais chunks de docA e docB (vocabulário técnico)
+//    - Chunks de docC terão score baixo (vocabulário diferente)
+//
 AskWithRag(
     question: "Como funciona busca por similaridade usando embeddings?",
     filter: null
 );
 
+// ════════════════════════════════════════════════════════════════════════════════
+// 🔧 FUNÇÃO AskWithRag - ORQUESTRAÇÃO DO FLUXO RAG
+// ════════════════════════════════════════════════════════════════════════════════
+//
+// RESPONSABILIDADE:
+//    Implementa o fluxo completo de RAG (Retrieval Augmented Generation)
+//
+// ETAPAS:
+//    1. RETRIEVE:  Busca chunks similares no banco vetorial
+//    2. CONTEXT:   Monta contexto formatado para LLM
+//    3. CITATIONS: Rastreia fontes da informação
+//    4. [GENERATE]: Envia para LLM (simulado aqui)
+//
 void AskWithRag(string question, Dictionary<string, string>? filter)
 {
     Console.WriteLine("\n====================================================");
     Console.WriteLine($"PERGUNTA: {question}");
     Console.WriteLine(filter is null ? "FILTRO: (nenhum)" : $"FILTRO: {FormatMeta(filter)}");
 
-    // ETAPA 1: RETRIEVE (R em RAG)
-    // Converte a pergunta em vetor usando TF-IDF e busca os TOP_CHUNKS mais similares
-    // A similaridade é calculada usando cosseno entre vetores
-    // Se houver filtro, só retorna chunks que combinam com o filtro (ex: category=ai)
+    // ════════════════════════════════════════════════════════════════════════════
+    // ETAPA 1: RETRIEVE (R em RAG) - BUSCA VETORIAL
+    // ════════════════════════════════════════════════════════════════════════════
+    //
+    // O QUE FAZ:
+    //    1. Vetoriza a pergunta usando Word2Vec
+    //       "Como funciona RAG?" → [0.23, -0.56, 0.78, ..., 0.12]
+    //
+    //    2. Calcula similaridade (cosine) com TODOS os chunks
+    //       Para cada chunk:
+    //          score = cosine(query_vector, chunk_vector)
+    //
+    //    3. Aplica filtro de metadados (se houver)
+    //       Exemplo: category=ai → só considera chunks com category=ai
+    //
+    //    4. Ordena por score (decrescente) e retorna top K
+    //       TOP_CHUNKS = 6 → retorna os 6 mais similares
+    //
+    // RESULTADO:
+    //    Lista de SearchResult com:
+    //       - Id:       "docA:0", "docA:1", ...
+    //       - Text:     Texto original do chunk
+    //       - Score:    0.0 a 1.0 (similaridade do cosseno)
+    //       - Metadata: { docId, title, category, ... }
+    //
     var retrieved = store.Search(question, TOP_CHUNKS, filter);
 
-    // ETAPA 2: BUILD CONTEXT (montando contexto para o LLM)
-    // Pega os chunks recuperados e monta um string legível para o LLM
-    // Limita ao MAX_CONTEXT_CHARS para não enviar contexto muito grande (economiza $ com LLM)
-    // Mantém citações de quais chunks foram usados (rastreabilidade)
+    // ════════════════════════════════════════════════════════════════════════════
+    // ETAPA 2: BUILD CONTEXT (A em RAG) - MONTAR CONTEXTO
+    // ════════════════════════════════════════════════════════════════════════════
+    //
+    // O QUE FAZ:
+    //    1. Pega os chunks recuperados (top 6)
+    //    2. Monta string formatada para o LLM:
+    //       "[Fonte: docA | chunk 2 | Guia de RAG]
+    //        RAG transforma documentos em embeddings..."
+    //
+    //    3. Limita a MAX_CONTEXT_CHARS caracteres
+    //       - Evita estourar limite de tokens do LLM
+    //       - Economiza $ (LLMs cobram por token)
+    //
+    //    4. Coleta citações (rastreabilidade)
+    //       ["docA#chunk=2", "docA#chunk=0", ...]
+    //
+    // RESULTADO:
+    //    RagContext {
+    //       ContextText: string formatado para LLM
+    //       Citations:   lista de fontes ["docA#chunk=2", ...]
+    //    }
+    //
     var ctx = Rag.BuildContext(retrieved, MAX_CONTEXT_CHARS);
 
-    // ETAPA 3: MOSTRAR CONTEXTO (o que iria para o LLM)
-    // Aqui você vê exatamente o que seria enviado para o modelo de linguagem
-    // Em produção: você faria algo como:
-    // var response = await openai.ChatCompletions.CreateAsync(
-    //     messages: [{ role: "user", content: $"{question}\n\nContexto:\n{ctx.ContextText}" }]
-    // );
+    // ════════════════════════════════════════════════════════════════════════════
+    // ETAPA 3: MOSTRAR CONTEXTO (o que seria enviado ao LLM)
+    // ════════════════════════════════════════════════════════════════════════════
+    //
+    // PROPÓSITO: Demonstração didática
+    //
+    // EM PRODUÇÃO, VOCÊ FARIA:
+    //    var response = await openai.ChatCompletions.CreateAsync(
+    //        messages: [
+    //            new("system", "Você responde perguntas com base no contexto."),
+    //            new("user", $"Pergunta: {question}\n\nContexto:\n{ctx.ContextText}")
+    //        ]
+    //    );
+    //
     Console.WriteLine("\n--- CONTEXTO (o que iria para o LLM) ---");
     Console.WriteLine(ctx.ContextText);
 
-    // Mostrar as citações (rastreamento de onde veio a informação)
+    // ════════════════════════════════════════════════════════════════════════════
+    // ETAPA 4: MOSTRAR CITAÇÕES (rastreabilidade)
+    // ════════════════════════════════════════════════════════════════════════════
+    //
+    // PROPÓSITO:
+    //    - Permite verificar fontes da informação
+    //    - Auditoria: saber de onde veio cada pedaço da resposta
+    //    - Transparência: usuário pode conferir documentos originais
+    //
+    // EXEMPLO:
+    //    - docA#chunk=2 → Chunk 2 do documento A
+    //    - docB#chunk=0 → Chunk 0 do documento B
+    //
     Console.WriteLine("\n--- CITACOES ---");
     foreach (var c in ctx.Citations)
         Console.WriteLine($"- {c}");
 
-    // ETAPA 4: RESPOSTA SIMULADA (sem LLM real)
-    // Em um sistema real, você teria uma resposta de verdade do LLM
-    // Aqui só concatenamos os primeiros chunks para demonstração
+    // ════════════════════════════════════════════════════════════════════════════
+    // ETAPA 5: RESPOSTA SIMULADA (sem LLM real)
+    // ════════════════════════════════════════════════════════════════════════════
+    //
+    // NOTA: Este projeto é didático, então NÃO usa LLM real!
+    //
+    // SIMULAÇÃO:
+    //    - Pega os 2 chunks mais similares
+    //    - Concatena seus textos
+    //    - Retorna como "resposta"
+    //
+    // EM PRODUÇÃO:
+    //    Aqui você teria a resposta gerada pelo LLM (GPT, Claude, etc.)
+    //
     Console.WriteLine("\n--- RESPOSTA (SEM LLM, só demonstrativa) ---");
     Console.WriteLine(Rag.NaiveAnswer(retrieved));
 }
 
+// ════════════════════════════════════════════════════════════════════════════════
+// 🛠️ HELPER: FormatMeta - Formata metadados para exibição
+// ════════════════════════════════════════════════════════════════════════════════
+//
+// EXEMPLO:
+//    { "category": "ai", "lang": "pt" } → "category=ai, lang=pt"
+//
 static string FormatMeta(Dictionary<string, string> m) =>
     string.Join(", ", m.Select(kv => $"{kv.Key}={kv.Value}"));
 
-// ------------------- RAG helpers -------------------
+// ════════════════════════════════════════════════════════════════════════════════
+// 🧰 CLASSE RAG - HELPERS PARA RETRIEVAL AUGMENTED GENERATION
+// ════════════════════════════════════════════════════════════════════════════════
 
 static class Rag
 {
+    // ────────────────────────────────────────────────────────────────────────────
+    // RECORD: RagContext - Resultado da montagem de contexto
+    // ────────────────────────────────────────────────────────────────────────────
+    //
+    // CAMPOS:
+    //    ContextText: String formatada para enviar ao LLM
+    //    Citations:   Lista de fontes ["docA#chunk=2", ...]
+    //
     public record RagContext(string ContextText, List<string> Citations);
 
-    // Monta o contexto com cabeçalhos e evita estourar limite de chars
+    // ────────────────────────────────────────────────────────────────────────────
+    // BuildContext: Monta contexto formatado para LLM
+    // ────────────────────────────────────────────────────────────────────────────
+    //
+    // ENTRADA:
+    //    chunks:   Lista de SearchResult (chunks encontrados)
+    //    maxChars: Limite de caracteres (ex: 900)
+    //
+    // SAÍDA:
+    //    RagContext com texto formatado + citações
+    //
+    // LÓGICA:
+    //    1. Ordena chunks por score (maior primeiro)
+    //    2. Para cada chunk (enquanto não estourar maxChars):
+    //       a) Adiciona cabeçalho: "[Fonte: docA | chunk 2 | Título]"
+    //       b) Adiciona texto do chunk
+    //       c) Registra citação: "docA#chunk=2"
+    //    3. Retorna contexto montado + lista de citações
+    //
     public static RagContext BuildContext(List<SearchResult> chunks, int maxChars)
     {
         var sb = new StringBuilder();
