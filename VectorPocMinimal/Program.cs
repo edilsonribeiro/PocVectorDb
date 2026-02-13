@@ -3,44 +3,57 @@ using System.Text;
 using System.Text.Json;
 
 // ============================================================================
-// BANCO DE DADOS VETORIAL - EXEMPLO DIDÁTICO
+// BANCO DE DADOS VETORIAL COM WORD2VEC
 // ============================================================================
-// Este exemplo ensina os conceitos fundamentais de bancos de dados vetoriais:
-// 1. EMBEDDING: Converter texto em números (vetor)
-// 2. TF-IDF: Pesar palavras importantes vs. palavras comuns
-// 3. CHUNKING: Dividir documentos grandes em pedaços menores
-// 4. SIMILARIDADE: Comparar vetores usando cosseno
-// 5. RAG: Recuperar contexto relevante para um LLM responder melhor
+// Agora usamos Word2Vec em vez de TF-IDF para gerar embeddings!
+// 
+// ANTES (TF-IDF):
+// - Pesa palavras por frequência inversa
+// - Não aprende relações semânticas
+// - Vetores são determinísticos (sempre iguais)
+// 
+// AGORA (Word2Vec Skip-gram com Negative Sampling):
+// - Aprende representações semânticas de palavras
+// - Palavras similares têm vetores próximos
+// - Treinamento baseado em contexto
+// - Muito mais poderoso para compreensão!
 // ============================================================================
 
-// Dimensão do vetor: quantos números representam cada texto
-// 256 significa que cada texto será convertido em um array de 256 números
-const int DIM = 256;
+// Dimensão dos embeddings Word2Vec
+// 100 é um bom valor equilibrado entre expressividade e performance
+const int WORD2VEC_DIM = 100;
 
-// Nome do arquivo onde armazenaremos os embeddings (pré-processados)
-// Assim não precisamos recalcular tudo toda vez que rodar a aplicação
+// Nome do arquivo donde armazenaremos o modelo Word2Vec treinado
+const string WORD2VEC_FILE = "word2vec_model.json";
+
+// Nome do arquivo de chunks (com embeddings Word2Vec)
 const string FILE = "store_chunks.json";
 
 // ============================================================================
-// PARÂMETROS DO SISTEMA RAG (Retrieval-Augmented Generation)
+// PARÂMETROS DO SISTEMA RAG
 // ============================================================================
-// RAG = Buscar contexto relevante + enviar para LLM responder melhor
-// Sem RAG: LLM responde só com conhecimento de treinamento
-// Com RAG: LLM responde com informação atualizada do seu banco de dados
-
-// Quantos pedaços (chunks) recuperar quando há uma pergunta
-// Quanto maior, mais contexto; quanto menor, mais rápido e menos custo
 const int TOP_CHUNKS = 6;
-
-// Tamanho máximo de contexto a enviar para o LLM (em caracteres)
-// Previne que o contexto fique muito grande e caro
 const int MAX_CONTEXT_CHARS = 900;
 
-// Instanciar o banco de dados vetorial com dimensão 256
-// DIM deve ser o mesmo sempre, pois todos os vetores terão 256 números
-var store = new VectorStore(DIM);
+// Instanciar o modelo Word2Vec
+// Parametros:
+// - embeddingDim: 100 (tamanho dos vetores)
+// - minCount: 2 (ignora palavras que aparecem < 2 vezes)
+// - windowSize: 5 (contexto de até 5 palavras em cada lado)
+// - negativeSamples: 15 (usa 15 palavras aleatórias como contraste)
+// - learningRate: 0.025 (taxa de aprendizagem inicial)
+var word2vec = new Word2VecModel(
+    embeddingDim: WORD2VEC_DIM,
+    minCount: 2,
+    windowSize: 5,
+    negativeSamples: 15,
+    learningRate: 0.025f
+);
 
-// Verifica se já temos um banco salvo (para não recalcular tudo)
+// Instanciar o VectorStore (será usado com Word2Vec em vez de TF-IDF)
+var store = new VectorStore(WORD2VEC_DIM, word2vec);
+
+// Verifica se já temos um banco salvo
 if (File.Exists(FILE))
 {
     // Se existe, carrega do arquivo (mais rápido!)
@@ -75,10 +88,45 @@ else
     Depois, asse direto do congelador. O segredo é não exagerar no líquido para a massa não ficar mole.
     """;
 
+    // ═════════════════════════════════════════════════════════════════════════════════
+    // TREINAMENTO DO WORD2VEC
+    // ═════════════════════════════════════════════════════════════════════════════════
+    // Antes de adicionar documentos ao banco, PRECISAMOS treinar o Word2Vec!
+    // O Word2Vec aprende embeddings das palavras analisando o contexto em que elas aparecem
+    //
+    // PROCESSO:
+    // 1. BuildVocabulary: Escaneia todos os textos, conta frequências, cria mapping palavra↔id
+    // 2. Train: Otimiza os embeddings usando Skip-gram com Negative Sampling
+    //
+    // RESULTADO: Palavras com significado similar terão embeddings próximos!
+    Console.WriteLine("\n[Word2Vec] Preparando dados para treinamento...");
+    var trainingTexts = new List<string> { docA, docB, docC };
+    
+    // ETAPA 1: Construir vocabulário
+    // - Tokeniza todos os documentos
+    // - Conta frequência de cada palavra
+    // - Filtra palavras raras (< minCount)
+    // - Cria mapeamento palavra ↔ índice
+    Console.WriteLine("[Word2Vec] BuildVocabulary: Contando frequências...");
+    word2vec.BuildVocabulary(trainingTexts);
+    Console.WriteLine($"[Word2Vec] Vocabulário criado com {word2vec.GetVocabularySize()} palavras únicas");
+
+    // ETAPA 2: Treinar os embeddings
+    // - Gera pares (centerWord, contextWord) usando sliding window
+    // - Para cada par, faz negative sampling
+    // - Otimiza W_in e W_out usando gradient descent
+    // - Learning rate diminui a cada época (annealing)
+    Console.WriteLine("[Word2Vec] Train: Iniciando treinamento (5 épocas)...");
+    word2vec.Train(trainingTexts, epochs: 5);
+    Console.WriteLine("[Word2Vec] Treinamento concluído!");
+
+    // Agora que o Word2Vec está treinado, adiciona os documentos ao banco
+    // Os embeddings serão gerados usando o modelo treinado!
+
     // Adiciona docA ao banco vetorial
     // O banco vai:
     // 1. Dividir o texto em chunks (pedaços)
-    // 2. Converter cada chunk em um vetor de 256 números
+    // 2. Converter cada chunk em um vetor usando Word2Vec
     // 3. Armazenar o vetor junto com metadados (categoria, título, etc.)
     store.AddDocument("docA", "Guia rápido de Qdrant e RAG", docA,
         new() { ["category"] = "ai", ["lang"] = "pt" });
@@ -224,133 +272,6 @@ static class Rag
 // ------------------- TF-IDF Calculator -------------------
 
 // ================================================================================
-// CLASSE TfIdfCalculator - Cálculo de TF-IDF para pesar palavras
-// ================================================================================
-// TF-IDF = Term Frequency × Inverse Document Frequency
-// OBJETIVO: Dar mais peso a palavras RARAS e RELEVANTES, menos peso a palavras comuns
-//
-// EXEMPLO:
-// - Palavra "o": Aparece em TODOS os documentos → IDF baixo → peso baixo
-// - Palavra "RAG": Aparece só em 1 doc → IDF alto → peso alto
-//
-// Isso melhora MUITO a qualidade das buscas vetoriais!
-
-class TfIdfCalculator
-{
-    // Dicionário: palavra → em quantos documentos aparece
-    // Usado para calcular IDF (Inverse Document Frequency)
-    private readonly Dictionary<string, int> _docFrequency = [];
-    
-    // Total de documentos únicos no banco
-    // Necessário para calcular IDF: log(totalDocs / docsComAPalavra)
-    private readonly int _totalDocs;
-
-    // ────────────────────────────────────────────────────────────────────────────
-    // CONSTRUTOR: Prepara o TF-IDF analisando todos os documentos
-    // ────────────────────────────────────────────────────────────────────────────
-    // ENTRADA: Lista de chunks já adicionados ao banco
-    // LÓGICA:
-    // 1. Conta quantos documentos diferentes existem
-    // 2. Para cada documento, tokeniza (separa em palavras)
-    // 3. Conta em quantos documentos cada palavra aparece
-    // Resultado: _docFrequency com frequência de documentos para cada palavra
-    public TfIdfCalculator(List<Chunk> chunks)
-    {
-        // Conta quantos documentos únicos existem
-        // Cada chunk tem um "docId" no metadata, agrupamos por docId
-        _totalDocs = chunks.Select(c => c.Metadata.GetValueOrDefault("docId", "")).Distinct().Count();
-
-        // Contar em quantos documentos DIFERENTES cada palavra aparece
-        // Nota: usa HashSet para não contar a mesma palavra 2× no mesmo documento
-        foreach (var chunk in chunks)
-        {
-            var docId = chunk.Metadata.GetValueOrDefault("docId", "");
-            
-            // Tokeniza: converte o texto em lista de palavras (sem duplicatas)
-            var tokens = new HashSet<string>(Tokenize(chunk.Text));
-
-            // Incrementa a frequência de documentos para cada palavra deste documento
-            foreach (var token in tokens)
-            {
-                if (!_docFrequency.ContainsKey(token))
-                    _docFrequency[token] = 0;
-                
-                _docFrequency[token]++;
-            }
-        }
-    }
-
-    // ────────────────────────────────────────────────────────────────────────────
-    // CalculateTfIdf: Calcula peso TF-IDF para cada palavra de um texto
-    // ────────────────────────────────────────────────────────────────────────────
-    // ENTRADA: Um texto (pergunta ou chunk)
-    // SAÍDA: Dicionário { palavra → peso TF-IDF }
-    // FÓRMULA: TF-IDF = (frequência na texto / total de palavras no texto) × log(total docs / docs com palavra)
-    public Dictionary<string, float> CalculateTfIdf(string text)
-    {
-        // Tokeniza o texto (separa em palavras)
-        var tokens = Tokenize(text).ToList();
-        var result = new Dictionary<string, float>();
-
-        // ETAPA 1: Calcular TF (Term Frequency)
-        // TF = com quantas frequência a palavra aparece NESTE texto
-        var tf = new Dictionary<string, int>();
-        foreach (var token in tokens)
-        {
-            if (!tf.ContainsKey(token)) tf[token] = 0;
-            tf[token]++;
-        }
-
-        // ETAPA 2: Calcular TF-IDF
-        // Para cada palavra no texto, calcula seu peso final
-        foreach (var (token, count) in tf)
-        {
-            // PASSO A: TF (Term Frequency) = frequência relativa da palavra NESTE texto
-            // count = quantas vezes apareceu
-            // tokens.Count = total de palavras no texto
-            // Resultado: número entre 0 e 1
-            // Exemplo: se "rag" aparece 2 vezes em 10 palavras, TF = 0.2
-            float termFreq = (float)count / tokens.Count;
-
-            // PASSO B: IDF (Inverse Document Frequency) = mede se a palavra é rara
-            // log(total de docs / docs contendo a palavra)
-            // Exemplo 1: Palavra "o" aparece em 3 docs (de 3 total)
-            //   IDF = log(3/3) = log(1) = 0 (peso ZERO, porque aparece em tudo)
-            // Exemplo 2: Palavra "RAG" aparece em 1 doc (de 3 total)
-            //   IDF = log(3/1) = log(3) ≈ 1.1 (peso ALTO, porque é rara!)
-            float idf = _docFrequency.ContainsKey(token)
-                ? (float)Math.Log(_totalDocs / (float)_docFrequency[token])
-                : 0f;
-
-            // PASSO C: TF-IDF = multiplicação dos dois
-            // Resultado final: peso que a palavra recebe no vetor
-            result[token] = termFreq * idf;
-        }
-
-        return result;
-    }
-
-    // ────────────────────────────────────────────────────────────────────────────
-    // Tokenize: Converte texto em lista de palavras (tokens)
-    // ────────────────────────────────────────────────────────────────────────────
-    // LÓGICA: Remove pontuação e maiúsculas, retorna apenas palavras
-    // Exemplo: "Olá, mundo!" → ["olá", "mundo"]
-    private static IEnumerable<string> Tokenize(string text)
-    {
-        // Converte para minúsculas
-        var sb = new StringBuilder(text.Length);
-        
-        // Substitui tudo que não é letra/dígito por espaço
-        // Mantém apenas: a-z, A-Z, 0-9
-        foreach (var ch in text.ToLowerInvariant())
-            sb.Append(char.IsLetterOrDigit(ch) ? ch : ' ');
-
-        // Divide por espaços e remove strings vazias
-        return sb.ToString()
-            .Split(' ', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
-    }
-}
-
 // ================================================================================
 // RECORDS: Estruturas de dados para armazenar chunks e resultados
 // ================================================================================
@@ -381,10 +302,30 @@ record ChunkDto(string Id, string Text, float[] Vector, Dictionary<string, strin
 // 4. Buscar por similaridade (encontrar chunks similares)
 // 5. Persistência (salvar/carregar em JSON)
 
-class VectorStore(int dim)
+// ================================================================================
+// CLASSE VectorStore: O banco de dados vetorial
+// ================================================================================
+// Responsabilidades:
+// 1. Armazenar chunks com seus embeddings (vetores)
+// 2. Fazer chunking (dividir documentos grandes)
+// 3. Vetorizar textos usando Word2Vec
+// 4. Buscar por similaridade (encontrar chunks similares)
+// 5. Persistência (salvar/carregar em JSON)
+
+class VectorStore(int dim, Word2VecModel? word2vec = null)
 {
     // Opções para serialização JSON (formatação legível)
     readonly JsonSerializerOptions _jsonSerializerOptions = new() { WriteIndented = true };
+    
+    // ────────────────────────────────────────────────────────────────────────────
+    // CAMPOS PRIVADOS
+    // ────────────────────────────────────────────────────────────────────────────
+    
+    // dim: dimensão do vetor (100 números por chunk com Word2Vec)
+    private readonly int _dim = dim;
+    
+    // word2vec: modelo treinado (não é nulo)
+    private readonly Word2VecModel _word2vec = word2vec ?? throw new ArgumentNullException(nameof(word2vec));
     
     // ────────────────────────────────────────────────────────────────────────────
     // CONSTANTES DE CHUNKING
@@ -399,20 +340,9 @@ class VectorStore(int dim)
     // Exemplo: "...RAG é importante. Chunking" pode aparecer em 2 chunks diferentes
     const int CHUNK_OVERLAP_CHARS = 60;
     
-    // ────────────────────────────────────────────────────────────────────────────
-    // CAMPOS PRIVADOS
-    // ────────────────────────────────────────────────────────────────────────────
-    
-    // dim: dimensão do vetor (256 números por chunk)
-    private readonly int _dim = dim;
-    
     // Lista de todos os chunks no banco
     // Cada chunk tem: ID, texto, vetor de 256 floats, e metadados
     private readonly List<Chunk> _chunks = [];
-    
-    // Calculador TF-IDF (pode ser null, criado sob demanda)
-    // Usado para vetorizar textos de forma inteligente
-    private TfIdfCalculator? _tfIdf;
 
     // Propriedade: Retorna a quantidade de chunks no banco
     public int Count => _chunks.Count;
@@ -430,7 +360,7 @@ class VectorStore(int dim)
     // 1. Divide o documento em chunks (pedaços) para armazenamento eficiente
     // 2. Cada chunk recebe um ID único (ex: "docA:0", "docA:1")
     // 3. Adiciona metadados a cada chunk (docId original, título, índice)
-    // 4. RE-VETORIZA TODOS os chunks (pois o TF-IDF mudou!)
+    // 4. Vetoriza cada chunk usando Word2Vec
     public void AddDocument(string docId, string title, string content, Dictionary<string, string>? metadata = null)
     {
         metadata ??= [];
@@ -452,13 +382,6 @@ class VectorStore(int dim)
             var id = $"{docId}:{i}";
             AddChunk(id, chunks[i], meta);
         }
-
-        // ETAPA 3: Invalida cache e RE-VETORIZA TODOS
-        // Muito importante! O TF-IDF mudou, então precisa recalcular
-        _tfIdf = null;
-        
-        // Reconstrói todos os vetores com novo TF-IDF
-        ReVectorizarTodos();
     }
 
     // ────────────────────────────────────────────────────────────────────────────
@@ -474,38 +397,6 @@ class VectorStore(int dim)
         
         // Adiciona à lista de chunks
         _chunks.Add(new Chunk(id, text, vector, metadata));
-    }
-
-    // ────────────────────────────────────────────────────────────────────────────
-    // ReVectorizarTodos: Re-calcula TODOS os vetores (OPÇÃO 1 de TF-IDF)
-    // ────────────────────────────────────────────────────────────────────────────
-    // QUANDO USAR: Quando novos documentos são adicionados
-    // POR QUÊ: O TF-IDF mudou, todos os vetores precisam ser recalculados
-    // 
-    // LÓGICA:
-    // 1. Cria novo TfIdfCalculator baseado em TODOS os chunks atuais
-    // 2. Re-vetoriza cada chunk com os novos pesos TF-IDF
-    // 3. Substitui os vetores antigos pelos novos
-    // 
-    // RESULTADO: Todos os chunks sempre com TF-IDF consistente!
-    private void ReVectorizarTodos()
-    {
-        // ETAPA 1: Cria novo calculador TF-IDF com todos os chunks
-        // Este calculador conhece a frequência de palavras em TODOS os documentos atuais
-        _tfIdf = new TfIdfCalculator(_chunks);
-
-        // ETAPA 2: Re-vetoriza cada chunk
-        for (int i = 0; i < _chunks.Count; i++)
-        {
-            var chunk = _chunks[i];
-            
-            // Chama Embed() que vai usar o novo _tfIdf
-            var newVector = Embed(chunk.Text, _dim);
-            
-            // Atualiza o chunk com o novo vetor
-            // Nota: Records são imutáveis, então criamos um novo
-            _chunks[i] = new Chunk(chunk.Id, chunk.Text, newVector, chunk.Metadata);
-        }
     }
 
     // ────────────────────────────────────────────────────────────────────────────
@@ -754,57 +645,19 @@ class VectorStore(int dim)
     }
 
     // ────────────────────────────────────────────────────────────────────────────
-    // Embed: Converte texto em vetor de números (TF-IDF + hashing)
+    // Embed: Converte texto em vetor usando Word2Vec
     // ────────────────────────────────────────────────────────────────────────────
     // ENTRADA: Um texto (chunk ou pergunta)
-    // SAÍDA: Array de 256 floats (embedding normalizado)
+    // SAÍDA: Array de embedding (tamanho = dim)
     // 
     // PROCESSO:
-    // 1. Calcula TF-IDF de cada palavra
-    // 2. Hash cada palavra para um índice (0-255)
-    // 3. Soma pesos TF-IDF no array nas posições correspondentes
-    // 4. Normaliza (L2 norm) para ter magnitude 1
+    // 1. Delega ao Word2Vec.EmbedText()
+    // 2. Retorna a média dos embeddings das palavras conhecidas
+    // 3. Vetor já vem normalizado (L2 norm = 1)
     private float[] Embed(string text, int dim)
     {
-        // ETAPA 1: Inicializa TF-IDF calculator (lazy initialization)
-        // Cria apenas uma vez, reusa para todas as vetorizações
-        _tfIdf ??= new TfIdfCalculator(_chunks);
-
-        // ETAPA 2: Cria vetor vazio de 256 floats
-        var vec = new float[dim];
-        
-        // ETAPA 3: Calcula TF-IDF de cada palavra do texto
-        var tfIdfWeights = _tfIdf.CalculateTfIdf(text);
-
-        // ETAPA 4: Para cada palavra, coloca seu peso TF-IDF no vetor
-        foreach (var (token, weight) in tfIdfWeights)
-        {
-            // Só processa se o peso é relevante (maior que 0)
-            if (weight > 0)
-            {
-                // Transforma palavra em índice (0-255) usando hash
-                int idx = StableHashToIndex(token, dim);
-                
-                // Adiciona peso TF-IDF nesta posição do vetor
-                // Nota: múltiplas palavras podem hashear para mesmo índice,
-                // então somamos os pesos
-                vec[idx] += weight;
-            }
-        }
-
-        // ETAPA 5: Normalização L2 (deixa vetor com magnitude 1)
-        // Isso é importante para que a similaridade do cosseno funcione bem
-        float norm = 0f;
-        for (int i = 0; i < vec.Length; i++) 
-            norm += vec[i] * vec[i];
-        norm = (float)Math.Sqrt(norm);
-
-        // Divide cada elemento pela norma
-        if (norm > 0f)
-            for (int i = 0; i < vec.Length; i++) 
-                vec[i] /= norm;
-
-        return vec;
+        // O Word2Vec cuida de tudo: tokenização, busca de palavras, média, normalização
+        return _word2vec.EmbedText(text);
     }
 
     // ────────────────────────────────────────────────────────────────────────────
